@@ -1,4 +1,4 @@
-from msvcrt import getch
+from msvcrt import getch, getwch
 from os import fsync, remove, replace, system
 from os.path import abspath, basename, dirname, exists
 from tempfile import NamedTemporaryFile
@@ -509,32 +509,44 @@ def getpass(asterisk=True):
     stdout.flush()
     text = ''
     skip = False
+    high_surrogate = None
     while True:
-        get = getch()
+        get = getwch()
         if skip:
             skip = False
             continue
-        
-        if get == b'\r':
+
+        if get == '\xe0' or get == '\x00':
+            skip = True
+            continue
+
+        codepoint = ord(get)
+        if 0xd800 <= codepoint <= 0xdbff:
+            high_surrogate = codepoint
+            continue
+        elif 0xdc00 <= codepoint <= 0xdfff:
+            if high_surrogate is None:
+                continue
+            get = chr(0x10000 + ((high_surrogate - 0xd800) << 10)
+                      + (codepoint - 0xdc00))
+            high_surrogate = None
+        else:
+            high_surrogate = None
+
+        if get == '\r':
             print()
             return text
-        elif get == b'\x08':
+        elif get == '\x08':
             if len(text) > 0:
                 text = text[:-1]
                 stdout.write('\b \b')
                 stdout.flush()
-        elif get == b'\xe0' or get == b'\x00':
-            skip = True
-        elif get == b' ' or get == b'\x1b':
+        elif get == ' ' or get == '\x1b':
             continue
         else:
-            try:
-                char = get.decode('ascii')
-                text = text + char
-                if asterisk:
-                    stdout.write('*')
-                else:
-                    stdout.write(char)
-                stdout.flush()
-            except UnicodeDecodeError:
-                pass
+            text = text + get
+            if asterisk:
+                stdout.write('*')
+            else:
+                stdout.write(get)
+            stdout.flush()
