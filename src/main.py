@@ -1,8 +1,9 @@
 from os import system
 from os.path import exists
+from os import remove
 from json import loads
 from sys import exit
-from src.AESCipher import AESCipher
+from src.AESCipher import AESCipher, LegacyIntegrityError
 from msvcrt import getch
 from src import lib
 
@@ -14,8 +15,7 @@ def main():
     print(title + '\n\nЗагрузка данных...')
     if exists('data'):
         if exists('data.key'):
-            with open('data.key', 'rb') as f:
-                crypto = AESCipher(f.read())
+            crypto = AESCipher(lib.read_key())
         else:
             print('Введите пароль: ', end='')
             crypto = AESCipher(lib.getpass().encode('utf8'))
@@ -27,20 +27,31 @@ def main():
     with open("data", "rb") as f:
         migrate = False
         try:
-            data = loads(crypto.decrypt(f.read()))
+            encrypted_data = f.read()
+            legacy_integrity = None
+            if exists('data.integrity'):
+                with open('data.integrity', 'rb') as integrity_file:
+                    legacy_integrity = integrity_file.read()
+            data = loads(crypto.decrypt(encrypted_data, legacy_integrity))
             if isinstance(data, list):
                 for i, value in enumerate(data):
                     data[i]['login'] = False
-                migrate = True
+                migrate = crypto.legacy_data
             else:
                 data = data['data']
                 migrate = crypto.legacy_data
+        except LegacyIntegrityError:
+            print('Файл старого формата не защищён проверкой целостности '
+                  'или файл data.integrity неверен. Данные не изменены.')
+            exit()
         except (ValueError, KeyError, UnicodeDecodeError):
             print('Неверный пароль!')
             exit()
 
         if migrate:
             lib.data_save(crypto, data)
+            if exists('data.integrity'):
+                remove('data.integrity')
 
     system('cls')
     while True:
@@ -57,7 +68,7 @@ def main():
         elif get == b'4':
             lib.passwd_backup(crypto, data)
         elif get == b'5':
-            lib.passwd_settings(data)
+            crypto = lib.passwd_settings(crypto, data)
         elif get == b'0':
             with open("data", "rb") as fr:
                 with open("data.last.backup", "wb") as fw:

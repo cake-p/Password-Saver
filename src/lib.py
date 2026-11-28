@@ -11,6 +11,129 @@ from Crypto.Random.random import choice
 from Crypto.Random import get_random_bytes
 
 
+def secure_key_file(path):
+    import ctypes
+    from ctypes import wintypes
+
+    if not hasattr(ctypes, 'WinDLL'):
+        raise OSError('Windows file permissions are unavailable')
+
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+
+    class SidAndAttributes(ctypes.Structure):
+        _fields_ = [('sid', ctypes.c_void_p), ('attributes', wintypes.DWORD)]
+
+    class TokenUser(ctypes.Structure):
+        _fields_ = [('user', SidAndAttributes)]
+
+    token = wintypes.HANDLE()
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    security_descriptor = ctypes.c_void_p()
+    sid_string = wintypes.LPWSTR()
+    try:
+        token_size = wintypes.DWORD()
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD)
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(token_size))
+        token_user_buffer = ctypes.create_string_buffer(token_size.value)
+        if not advapi32.GetTokenInformation(
+                token, 1, token_user_buffer, token_size, ctypes.byref(token_size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        user_sid = ctypes.cast(
+            token_user_buffer, ctypes.POINTER(TokenUser)
+        ).contents.user.sid
+
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        if not advapi32.ConvertSidToStringSidW(user_sid, ctypes.byref(sid_string)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_void_p
+        ]
+        advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = (
+            wintypes.BOOL
+        )
+        descriptor = 'D:P(A;;FA;;;{})'.format(sid_string.value)
+        if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                descriptor, 1, ctypes.byref(security_descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        dacl = ctypes.c_void_p()
+        dacl_present = wintypes.BOOL()
+        dacl_defaulted = wintypes.BOOL()
+        advapi32.GetSecurityDescriptorDacl.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL),
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)
+        ]
+        advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+        if not advapi32.GetSecurityDescriptorDacl(
+                security_descriptor, ctypes.byref(dacl_present),
+                ctypes.byref(dacl), ctypes.byref(dacl_defaulted)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not dacl_present.value or not dacl:
+            raise OSError('Could not create a restrictive key-file ACL')
+
+        advapi32.SetNamedSecurityInfoW.argtypes = [
+            wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+        ]
+        advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+        result = advapi32.SetNamedSecurityInfoW(
+            abspath(path), 1, 0x00000004 | 0x80000000,
+            None, None, dacl, None
+        )
+        if result:
+            raise ctypes.WinError(result)
+    finally:
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle(token)
+        if security_descriptor:
+            kernel32.LocalFree(security_descriptor)
+        if sid_string:
+            kernel32.LocalFree(sid_string)
+
+
+def write_key(key, path='data.key'):
+    temp_name = None
+    try:
+        with NamedTemporaryFile(
+                'wb', dir=dirname(abspath(path)),
+                prefix='.' + basename(path) + '.', suffix='.tmp',
+                delete=False) as key_file:
+            temp_name = key_file.name
+            secure_key_file(temp_name)
+            key_file.write(key)
+            key_file.flush()
+            fsync(key_file.fileno())
+        replace(temp_name, path)
+        temp_name = None
+    finally:
+        if temp_name is not None and exists(temp_name):
+            remove(temp_name)
+
+
+def read_key(path='data.key'):
+    with open(path, 'rb') as key_file:
+        secure_key_file(key_file.name)
+        return key_file.read()
+
+
 def passwd_change_login(crypto, data, data_id):
     system('cls')
     if data[data_id]['login']:
@@ -117,8 +240,7 @@ def create_data(data=[]):
         if passwd == '':
             auto = True
             passwd = get_random_bytes(512)
-            with open('data.key', 'wb') as f:
-                f.write(passwd)
+            write_key(passwd)
             break
         elif len(passwd) > 2:
             break
@@ -141,19 +263,22 @@ def create_data(data=[]):
     return crypto
 
 
-def passwd_settings(data):
+def passwd_settings(crypto, data):
     system('cls')
     print('Настройки\n\n1. Изменить пароль/data.key при входе в программу\n0. В главное меню')
     while True:
         get = getch()
         if get == b'1':
-            if create_data(data):
+            new_crypto = create_data(data)
+            if new_crypto:
+                crypto = new_crypto
                 system('cls')
                 print('Настройки изменены\n\nНажмите любую клавишу...')
                 getch()
             break
         elif get == b'0':
             break
+    return crypto
 
 
 def passwd_backup(crypto, data):
