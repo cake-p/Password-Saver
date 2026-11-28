@@ -15,7 +15,12 @@ def main():
     print(title + '\n\nЗагрузка данных...')
     if exists('data'):
         if exists('data.key'):
-            crypto = AESCipher(lib.read_key())
+            try:
+                crypto = AESCipher(lib.read_key())
+            except OSError:
+                print('Ошибка: Не удалось прочитать файл data.key. '
+                      'Проверьте права доступа.')
+                exit()
         else:
             print('Введите пароль: ', end='')
             crypto = AESCipher(lib.getpass().encode('utf8'))
@@ -24,9 +29,9 @@ def main():
         if not crypto:
             exit()
         
-    with open("data", "rb") as f:
-        migrate = False
-        try:
+    try:
+        with open("data", "rb") as f:
+            migrate = False
             encrypted_data = f.read()
             legacy_integrity = None
             if exists('data.integrity'):
@@ -40,18 +45,22 @@ def main():
             else:
                 data = data['data']
                 migrate = crypto.legacy_data
-        except LegacyIntegrityError:
-            print('Файл старого формата не защищён проверкой целостности '
-                  'или файл data.integrity неверен. Данные не изменены.')
-            exit()
-        except (ValueError, KeyError, UnicodeDecodeError):
-            print('Неверный пароль!')
-            exit()
+    except LegacyIntegrityError:
+        print('Файл старого формата не защищён проверкой целостности '
+              'или файл data.integrity неверен. Данные не изменены.')
+        exit()
+    except (ValueError, KeyError, UnicodeDecodeError):
+        print('Неверный пароль!')
+        exit()
+    except OSError:
+        print('Ошибка: Не удалось прочитать файл data или data.integrity. '
+              'Проверьте права доступа.')
+        exit()
 
-        if migrate:
-            lib.data_save(crypto, data)
-            if exists('data.integrity'):
-                remove('data.integrity')
+    if migrate:
+        lib.data_save(crypto, data)
+        if exists('data.integrity'):
+            remove('data.integrity')
 
     system('cls')
     while True:
