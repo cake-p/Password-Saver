@@ -16,10 +16,16 @@ Main files:
 ## Development environment
 
 - The project targets Windows and uses the `msvcrt` module, so the main CLI code cannot run in Unix environments.
-- Python must have `pycryptodome` installed; PyInstaller is required for builds.
+- Python must have `pycryptodome` and PyInstaller installed.
 - Run commands from the repository root.
 
 ## Commands
+
+Install build dependencies:
+
+```powershell
+python -m pip install pycryptodome pyinstaller
+```
 
 Check syntax:
 
@@ -42,7 +48,7 @@ python PasswordSaver.py
 Build the executable:
 
 ```powershell
-pyinstaller PasswordSaver.spec
+python -m PyInstaller PasswordSaver.spec
 ```
 
 ## Working with the code
