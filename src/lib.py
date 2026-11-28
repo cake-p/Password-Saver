@@ -164,7 +164,7 @@ def passwd_backup(crypto, data):
         with open(name, 'rb') as f:
             crypto.decrypt(f.read())
         print('Резервная копия данных сохранена в ' + name)
-    except:
+    except (OSError, ValueError, KeyError, UnicodeDecodeError):
         print('Ошибка: Не удалось сохранить резервную копию данных!')
     print('\nНажмите любую клавишу...')
     getch()
@@ -373,5 +373,5 @@ def getpass(asterisk=True):
                 else:
                     stdout.write(char)
                 stdout.flush()
-            except:
+            except UnicodeDecodeError:
                 pass

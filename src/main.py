@@ -25,19 +25,22 @@ def main():
             exit()
         
     with open("data", "rb") as f:
+        migrate = False
         try:
             data = loads(crypto.decrypt(f.read()))
             if isinstance(data, list):
                 for i, value in enumerate(data):
                     data[i]['login'] = False
-                lib.data_save(crypto, data)
+                migrate = True
             else:
                 data = data['data']
-                if crypto.legacy_data:
-                    lib.data_save(crypto, data)
-        except:
+                migrate = crypto.legacy_data
+        except (ValueError, KeyError, UnicodeDecodeError):
             print('Неверный пароль!')
             exit()
+
+        if migrate:
+            lib.data_save(crypto, data)
 
     system('cls')
     while True:
