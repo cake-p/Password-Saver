@@ -33,6 +33,8 @@ def main():
                 lib.data_save(crypto, data)
             else:
                 data = data['data']
+                if crypto.legacy_data:
+                    lib.data_save(crypto, data)
         except:
             print('Неверный пароль!')
             exit()
