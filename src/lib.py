@@ -1,5 +1,7 @@
 from msvcrt import getch
-from os import system
+from os import fsync, remove, replace, system
+from os.path import abspath, basename, dirname, exists
+from tempfile import NamedTemporaryFile
 from sys import stdout
 from time import time
 from json import dumps
@@ -23,11 +25,27 @@ def passwd_change_login(crypto, data, data_id):
 
 
 def data_save(crypto, data, name='data'):
-    with open(name, "wb") as f:
-        f.write(crypto.encrypt(dumps({
-            'version': 2,
-            'data': data,
-        })))
+    encrypted_data = crypto.encrypt(dumps({
+        'version': 2,
+        'data': data,
+    }))
+    temp_name = None
+    try:
+        with NamedTemporaryFile('wb', dir=dirname(abspath(name)),
+                                prefix='.' + basename(name) + '.',
+                                suffix='.tmp', delete=False) as f:
+            temp_name = f.name
+            f.write(encrypted_data)
+            f.flush()
+            fsync(f.fileno())
+        replace(temp_name, name)
+        temp_name = None
+    finally:
+        if temp_name is not None and exists(temp_name):
+            try:
+                remove(temp_name)
+            except OSError:
+                pass
 
 
 def passwd_delete(crypto, data, data_id):
@@ -118,6 +136,8 @@ def create_data(data=[]):
             return False
         crypto = AESCipher(passwd.encode('utf8'))
     data_save(crypto, data)
+    if not auto and exists('data.key'):
+        remove('data.key')
     return crypto
 
 
