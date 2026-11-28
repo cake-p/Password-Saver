@@ -134,6 +134,32 @@ def read_key(path='data.key'):
         return key_file.read()
 
 
+def _restore_file(contents, path):
+    if contents is None:
+        if exists(path):
+            remove(path)
+        return
+
+    temp_name = None
+    try:
+        with NamedTemporaryFile(
+                'wb', dir=dirname(abspath(path)),
+                prefix='.' + basename(path) + '.',
+                suffix='.tmp', delete=False) as temp_file:
+            temp_name = temp_file.name
+            temp_file.write(contents)
+            temp_file.flush()
+            fsync(temp_file.fileno())
+        replace(temp_name, path)
+        temp_name = None
+    finally:
+        if temp_name is not None and exists(temp_name):
+            try:
+                remove(temp_name)
+            except OSError:
+                pass
+
+
 def passwd_change_login(crypto, data, data_id):
     system('cls')
     if data[data_id]['login']:
@@ -240,7 +266,6 @@ def create_data(data=[]):
         if passwd == '':
             auto = True
             passwd = get_random_bytes(512)
-            write_key(passwd)
             break
         elif len(passwd) > 2:
             break
@@ -257,9 +282,22 @@ def create_data(data=[]):
             getch()
             return False
         crypto = AESCipher(passwd.encode('utf8'))
+    old_data = None
+    if exists('data'):
+        with open('data', 'rb') as data_file:
+            old_data = data_file.read()
     data_save(crypto, data)
-    if not auto and exists('data.key'):
-        remove('data.key')
+    try:
+        if auto:
+            write_key(passwd)
+        elif exists('data.key'):
+            remove('data.key')
+    except Exception as error:
+        try:
+            _restore_file(old_data, 'data')
+        except Exception as rollback_error:
+            raise rollback_error from error
+        raise
     return crypto
 
 
