@@ -179,11 +179,14 @@ def passwd_generate(crypto, data):
                    'T', 'Y', 'U', 'I', 'O', 'P', 'A', 'S', 'D', 'F',
                    'G', 'H', 'J', 'K', 'L', 'Z', 'X', 'C', 'V', 'B',
                    'N', 'M']
-    print('Длина пароля. По умолчанию, 12: ', end='')
-    length = input()
-    if length.isdigit():
-        length = int(length)
+    print('Длина пароля. По умолчанию, 12 (максимум 256): ', end='')
+    length_input = input()
+    if length_input == '':
+        length = 12
+    elif length_input.isdigit() and 1 <= int(length_input) <= 256:
+        length = int(length_input)
     else:
+        print('Введите число от 1 до 256; используется значение по умолчанию 12.')
         length = 12
         
     while True:
@@ -262,6 +265,10 @@ def passwd_show(crypto, data, data_id, show=False):
             break
 
 
+def has_next_page(data, page):
+    return len(data) > 7 * (page + 1)
+
+
 def passwd_list(crypto, data, j=0):
     system('cls')
     while True:
@@ -277,7 +284,7 @@ def passwd_list(crypto, data, j=0):
             i = i + 1
         if j > 0:
             print('8. Назад')
-        if l > 7+j*7:
+        if has_next_page(data, j):
             print('9. Далее')
         print('0. В главное меню')
     
@@ -306,7 +313,7 @@ def passwd_list(crypto, data, j=0):
         elif get == b'8' and j > 0:
             passwd_list(crypto, data, j-1)
             break
-        elif get == b'9' and l > 7+j:
+        elif get == b'9' and has_next_page(data, j):
             passwd_list(crypto, data, j+1)
             break
         elif get == b'0':
