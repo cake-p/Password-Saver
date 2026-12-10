@@ -37,5 +37,22 @@ class MainFileReadErrorTests(unittest.TestCase):
         self.assertIn('Не удалось прочитать файл data', output.getvalue())
 
 
+    @patch('builtins.open')
+    @patch('src.main.lib.read_key', return_value=b'test key')
+    @patch('src.main.system')
+    @patch('src.main.exists', side_effect=[True, True, False])
+    def test_truncated_encrypted_vault_exits_with_safe_error(
+            self, _exists, _system, _read_key, open_file):
+        open_file.return_value.__enter__.return_value.read.return_value = (
+            b'PSV2' + b'\x00' * 10
+        )
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            with self.assertRaises(SystemExit):
+                main.main()
+
+        self.assertIn('повреждённые данные хранилища', output.getvalue())
+
 if __name__ == '__main__':
     unittest.main()

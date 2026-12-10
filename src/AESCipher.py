@@ -17,20 +17,32 @@ class AESCipher:
     NONCE_SIZE = 12
     LEGACY_INTEGRITY_MARKER = b'PSI1'
     INTEGRITY_SIZE = 32
+
     def __init__(self, key):
+        if isinstance(key, str):
+            key = key.encode('utf-8')
+        if not isinstance(key, (bytes, bytearray)):
+            raise TypeError('Encryption key must be bytes or str')
+        key = bytes(key)
+        if not key:
+            raise ValueError('Encryption key must not be empty')
         self.key = key
         self.legacy_data = False
         self.legacy_authenticated = False
+
     def _derive_key(self, salt):
         return pbkdf2_hmac('sha256', self.key, salt, self.KDF_ITERATIONS, dklen=32)
 
     def encrypt(self, data):
+        if not isinstance(data, str):
+            raise TypeError('Encrypted data must be text')
         salt = get_random_bytes(self.SALT_SIZE)
         nonce = get_random_bytes(self.NONCE_SIZE)
         cipher = AES.new(self._derive_key(salt), AES.MODE_GCM, nonce=nonce)
         ciphertext, tag = cipher.encrypt_and_digest(data.encode('utf-8'))
         self.legacy_data = False
         return self.FORMAT_MARKER + salt + nonce + ciphertext + tag
+
     def create_legacy_integrity(self, data):
         """Create a detached integrity value for a legacy CBC file.
 
@@ -46,6 +58,10 @@ class AESCipher:
         self.legacy_authenticated = False
         self.legacy_data = False
         if data.startswith(self.FORMAT_MARKER):
+            minimum_size = (len(self.FORMAT_MARKER) + self.SALT_SIZE +
+                            self.NONCE_SIZE + AES.block_size)
+            if len(data) < minimum_size:
+                raise ValueError('Invalid encrypted data')
             start = len(self.FORMAT_MARKER)
             salt = data[start:start + self.SALT_SIZE]
             nonce_start = start + self.SALT_SIZE

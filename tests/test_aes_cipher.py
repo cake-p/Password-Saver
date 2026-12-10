@@ -14,6 +14,12 @@ class AESCipherTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cipher.decrypt(bytes(tampered))
 
+    def test_truncated_gcm_container_is_rejected_cleanly(self):
+        cipher = AESCipher(b'test password')
+        truncated = AESCipher.FORMAT_MARKER + b'\x00' * 10
+        with self.assertRaisesRegex(ValueError, 'Invalid encrypted data'):
+            cipher.decrypt(truncated)
+
     def test_legacy_cbc_data_can_be_decrypted_for_migration(self):
         key = b'legacy password'
         iv = get_random_bytes(AES.block_size)

@@ -6,9 +6,22 @@ from sys import stdout
 from time import time
 from json import dumps
 from datetime import datetime
+from secrets import choice
 from src.AESCipher import AESCipher
-from Crypto.Random.random import choice
 from Crypto.Random import get_random_bytes
+
+
+SYMBOL_PASSWORD_CHARACTERS = (
+    '1234567890'
+    'qwertyuiopasdfghjklzxcvbnm'
+    'QWERTYUIOPASDFGHJKLZXCVBNM'
+    '~!@#$%^&*()_+|`-=\\\"№;:?/[]{}\',.>,<'
+)
+ALPHANUMERIC_PASSWORD_CHARACTERS = (
+    '1234567890'
+    'qwertyuiopasdfghjklzxcvbnm'
+    'QWERTYUIOPASDFGHJKLZXCVBNM'
+)
 
 
 def secure_key_file(path):
@@ -160,6 +173,19 @@ def _restore_file(contents, path):
                 pass
 
 
+def backup_previous_vault(path='data', backup_path='data.last.backup'):
+    if not exists(path):
+        return False
+
+    try:
+        with open(path, 'rb') as vault_file:
+            contents = vault_file.read()
+        _restore_file(contents, backup_path)
+        return True
+    except OSError:
+        return False
+
+
 def passwd_change_login(crypto, data, data_id):
     system('cls')
     if data[data_id]['login']:
@@ -211,6 +237,7 @@ def passwd_delete(crypto, data, data_id):
     system('cls')
     print('Пароль удалён\n\nНажмите любую клавишу...')
     getch()
+    return True
 
 
 def passwd_first_in_list(crypto, data, data_id):
@@ -255,7 +282,9 @@ def passwd_change_name(crypto, data, data_id):
     getch()
 
 
-def create_data(data=[]):
+def create_data(data=None):
+    if data is None:
+        data = []
     auto = False
     system('cls')
     while True:
@@ -292,12 +321,9 @@ def create_data(data=[]):
             write_key(passwd)
         elif exists('data.key'):
             remove('data.key')
-    except Exception as error:
-        try:
-            _restore_file(old_data, 'data')
-        except Exception as rollback_error:
-            raise rollback_error from error
-        raise
+    except OSError as error:
+        _restore_file(old_data, 'data')
+        raise error
     return crypto
 
 
@@ -321,13 +347,28 @@ def passwd_settings(crypto, data):
 
 def passwd_backup(crypto, data):
     system('cls')
+    name = None
+    backup_created = False
     try:
-        name = 'data.' + str(int(time())) + '.backup'
+        timestamp = time()
+        timestamp_value = int(timestamp)
+        name = 'data.{}.backup'.format(timestamp_value)
+        suffix = 1
+        while exists(name):
+            name = 'data.{}-{}.backup'.format(timestamp_value, suffix)
+            suffix += 1
         data_save(crypto, data, name)
+        backup_created = True
         with open(name, 'rb') as f:
             crypto.decrypt(f.read())
         print('Резервная копия данных сохранена в ' + name)
-    except (OSError, ValueError, KeyError, UnicodeDecodeError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError,
+            UnicodeDecodeError):
+        if backup_created and exists(name):
+            try:
+                remove(name)
+            except OSError:
+                pass
         print('Ошибка: Не удалось сохранить резервную копию данных!')
     print('\nНажмите любую клавишу...')
     getch()
@@ -344,24 +385,9 @@ def passwd_generate(crypto, data):
         passwd['login'] = False
     print('Использовать символы в пароле? По умолчанию, нет (y/n): ', end='')
     if input().lower() in ['y', 'yes', 'да', 'д']:
-        symbols = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
-                   'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p',
-                   'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'z',
-                   'x', 'c', 'v', 'b', 'n', 'm', 'Q', 'W', 'E', 'R',
-                   'T', 'Y', 'U', 'I', 'O', 'P', 'A', 'S', 'D', 'F',
-                   'G', 'H', 'J', 'K', 'L', 'Z', 'X', 'C', 'V', 'B',
-                   'N', 'M', '~', '!', '@', '#', '$', '%', '^', '&',
-                   '*', '(', ')', '_', '+', '|', '`', '-', '=', '\\',
-                   '"', '№', ';', ':', '?', '/', '[', ']', '{', '}',
-                   '\'', '.', '>', ',', '<']
+        symbols = SYMBOL_PASSWORD_CHARACTERS
     else:
-        symbols = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
-                   'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p',
-                   'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'z',
-                   'x', 'c', 'v', 'b', 'n', 'm', 'Q', 'W', 'E', 'R',
-                   'T', 'Y', 'U', 'I', 'O', 'P', 'A', 'S', 'D', 'F',
-                   'G', 'H', 'J', 'K', 'L', 'Z', 'X', 'C', 'V', 'B',
-                   'N', 'M']
+        symbols = ALPHANUMERIC_PASSWORD_CHARACTERS
     print('Длина пароля. По умолчанию, 12 (максимум 256): ', end='')
     length_input = input()
     if length_input == '':
@@ -374,9 +400,7 @@ def passwd_generate(crypto, data):
         
     while True:
         system('cls')
-        passwd['passwd'] = ''
-        for i in range(length):
-            passwd['passwd'] = passwd['passwd'] + choice(symbols)
+        passwd['passwd'] = ''.join(choice(symbols) for _ in range(length))
         print('Пароль: ' + passwd['passwd'] + '\nПересоздать? (y/n) ', end='')
         if input().lower() in ['n', 'no', 'н', 'нет', '']:
             break
@@ -401,10 +425,12 @@ def passwd_add(crypto, data):
     if passwd['passwd'] != getpass():
         print('Неверный пароль!')
         getch()
+        return False
     else:
         passwd['date'] = int(time())
         data.insert(0, passwd)
         data_save(crypto, data)
+        return True
 
 
 def passwd_show(crypto, data, data_id, show=False):
@@ -453,56 +479,34 @@ def has_next_page(data, page):
 
 
 def passwd_list(crypto, data, j=0):
-    system('cls')
+    page = j
     while True:
+        system('cls')
         print('Список паролей\n')
-        i = 0
-        l = len(data)
-        # print(data)
-        while True:
-            if j*7+i > l-1 or i > 6:
-                break
-                
-            print(str((i+1) % 8) + '. ' + data[j*7+i]['name'])
-            i = i + 1
-        if j > 0:
+        start = page * 7
+        for option, entry in enumerate(data[start:start + 7], start=1):
+            print(str(option) + '. ' + entry['name'])
+        if page > 0:
             print('8. Назад')
-        if has_next_page(data, j):
+        if has_next_page(data, page):
             print('9. Далее')
         print('0. В главное меню')
-    
-        get = getch()
-        if get == b'1' and j*7+1 <= l:
-            passwd_show(crypto, data, j*7)
-            break
-        elif get == b'2' and j*7+2 <= l:
-            passwd_show(crypto, data, j*7+1)
-            break
-        elif get == b'3' and j*7+3 <= l:
-            passwd_show(crypto, data, j*7+2)
-            break
-        elif get == b'4' and j*7+4 <= l:
-            passwd_show(crypto, data, j*7+3)
-            break
-        elif get == b'5' and j*7+5 <= l:
-            passwd_show(crypto, data, j*7+4)
-            break
-        elif get == b'6' and j*7+6 <= l:
-            passwd_show(crypto, data, j*7+5)
-            break
-        elif get == b'7' and j*7+7 <= l:
-            passwd_show(crypto, data, j*7+6)
-            break
-        elif get == b'8' and j > 0:
-            passwd_list(crypto, data, j-1)
-            break
-        elif get == b'9' and has_next_page(data, j):
-            passwd_list(crypto, data, j+1)
-            break
-        elif get == b'0':
+
+        key = getch()
+        if key in (b'1', b'2', b'3', b'4', b'5', b'6', b'7'):
+            entry_index = start + int(key) - 1
+            if entry_index < len(data):
+                passwd_show(crypto, data, entry_index)
+                return
+        elif key == b'8' and page > 0:
+            page -= 1
+            continue
+        elif key == b'9' and has_next_page(data, page):
+            page += 1
+            continue
+        elif key == b'0':
             return True
-        else:
-            system('cls')
+        system('cls')
 
 
 def getpass(asterisk=True):
@@ -541,10 +545,10 @@ def getpass(asterisk=True):
                 text = text[:-1]
                 stdout.write('\b \b')
                 stdout.flush()
-        elif get == ' ' or get == '\x1b':
+        elif get == '\x1b':
             continue
         else:
-            text = text + get
+            text += get
             if asterisk:
                 stdout.write('*')
             else:

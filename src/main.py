@@ -1,11 +1,69 @@
-from os import system
-from os.path import exists
-from os import remove
 from json import loads
-from sys import exit
+import sys
+from os import remove, system
+from os.path import exists
 from src.AESCipher import AESCipher, LegacyIntegrityError
 from msvcrt import getch
 from src import lib
+
+
+def _confirm_legacy_migration():
+    print(
+        'Предупреждение: файл старого формата использует AES-CBC. '
+        'Файл data.integrity не подтверждает подлинность исходного '
+        'хранилища и мог быть создан после изменения файла.\n'
+        'Продолжайте только если доверяете источнику этих файлов. '
+        'Открыть и преобразовать хранилище? (y/n): ',
+        end='',
+    )
+    return getch().lower() == b'y'
+
+
+def _normalize_vault_entries(data):
+    if not isinstance(data, list):
+        raise ValueError('Invalid vault format')
+
+    for entry in data:
+        if not isinstance(entry, dict):
+            raise TypeError('Invalid vault entry')
+        if not isinstance(entry.get('name'), str):
+            raise TypeError('Invalid vault entry name')
+        if not isinstance(entry.get('passwd'), str):
+            raise TypeError('Invalid vault entry password')
+
+        login = entry.setdefault('login', False)
+        if login is not False and not isinstance(login, str):
+            raise TypeError('Invalid vault entry login')
+        entry.setdefault('date', 0)
+        if not isinstance(entry['date'], int):
+            raise TypeError('Invalid vault entry date')
+
+    return data
+
+
+def _load_vault(crypto):
+    with open('data', 'rb') as data_file:
+        encrypted_data = data_file.read()
+
+    legacy_integrity = None
+    if exists('data.integrity'):
+        with open('data.integrity', 'rb') as integrity_file:
+            legacy_integrity = integrity_file.read()
+
+    if (not encrypted_data.startswith(AESCipher.FORMAT_MARKER)
+            and legacy_integrity is not None
+            and not _confirm_legacy_migration()):
+        print('\nХранилище не изменено.')
+        raise SystemExit()
+
+    decoded = loads(crypto.decrypt(encrypted_data, legacy_integrity))
+    if isinstance(decoded, list):
+        data = decoded
+    elif isinstance(decoded, dict) and isinstance(decoded.get('data'), list):
+        data = decoded['data']
+    else:
+        raise ValueError('Invalid vault format')
+    return _normalize_vault_entries(data), crypto.legacy_data
 
 
 def main():
@@ -20,42 +78,28 @@ def main():
             except OSError:
                 print('Ошибка: Не удалось прочитать файл data.key. '
                       'Проверьте права доступа.')
-                exit()
+                sys.exit()
         else:
             print('Введите пароль: ', end='')
             crypto = AESCipher(lib.getpass().encode('utf8'))
     else:
         crypto = lib.create_data()
         if not crypto:
-            exit()
-        
+            sys.exit()
+
     try:
-        with open("data", "rb") as f:
-            migrate = False
-            encrypted_data = f.read()
-            legacy_integrity = None
-            if exists('data.integrity'):
-                with open('data.integrity', 'rb') as integrity_file:
-                    legacy_integrity = integrity_file.read()
-            data = loads(crypto.decrypt(encrypted_data, legacy_integrity))
-            if isinstance(data, list):
-                for i, value in enumerate(data):
-                    data[i]['login'] = False
-                migrate = crypto.legacy_data
-            else:
-                data = data['data']
-                migrate = crypto.legacy_data
+        data, migrate = _load_vault(crypto)
     except LegacyIntegrityError:
         print('Файл старого формата не защищён проверкой целостности '
               'или файл data.integrity неверен. Данные не изменены.')
-        exit()
-    except (ValueError, KeyError, UnicodeDecodeError):
-        print('Неверный пароль!')
-        exit()
+        sys.exit()
+    except (ValueError, KeyError, IndexError, TypeError, UnicodeDecodeError):
+        print('Неверный пароль или повреждённые данные хранилища.')
+        sys.exit()
     except OSError:
         print('Ошибка: Не удалось прочитать файл data или data.integrity. '
               'Проверьте права доступа.')
-        exit()
+        sys.exit()
 
     if migrate:
         lib.data_save(crypto, data)
@@ -79,7 +123,6 @@ def main():
         elif get == b'5':
             crypto = lib.passwd_settings(crypto, data)
         elif get == b'0':
-            with open("data", "rb") as fr:
-                with open("data.last.backup", "wb") as fw:
-                    fw.write(fr.read())
-            exit()
+            if not lib.backup_previous_vault():
+                print('Предупреждение: не удалось обновить data.last.backup.')
+            sys.exit()
