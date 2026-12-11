@@ -4,7 +4,7 @@
 - The application uses `msvcrt` and Windows ACL APIs; the interactive CLI and ACL behavior require Windows. The key ACL test is explicitly skipped outside Windows.
 - `src/lib.py` contains legacy procedural console actions and mixes terminal interaction with persistence and record behavior. Refactor only when a specific change requires it; preserve the console interface and storage compatibility.
 - `src/lib.py` presents date editing as unavailable in the menu. This is existing, user-visible legacy behavior; do not imply the feature works.
-- Legacy CBC authenticity depends on `data.integrity`. The implementation warns that a sidecar generated after tampering cannot establish the legacy vault's original authenticity. Preserve the warning and migration safeguards while compatibility is required.
+- Legacy CBC does not authenticate its original data. A valid `data.integrity` sidecar can detect changes made after that sidecar was created, but cannot prove the vault was not modified before then. When the sidecar is absent, migration proceeds only after a distinct explicit user confirmation; successfully decrypting CBC data does not establish authenticity. The migration immediately rewrites the vault in authenticated AES-GCM format, but cannot restore lost provenance.
 
 ## Security and data handling
 - Protect `data.key`; it provides access to the encrypted vault and takes precedence over password input.

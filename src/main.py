@@ -7,13 +7,24 @@ from msvcrt import getch
 from src import lib
 
 
-def _confirm_legacy_migration():
+def _confirm_legacy_migration(has_integrity_sidecar=True):
+    if has_integrity_sidecar:
+        warning = (
+            'Предупреждение: файл старого формата использует AES-CBC. '
+            'Файл data.integrity не подтверждает подлинность исходного '
+            'хранилища и мог быть создан после изменения файла.\n'
+        )
+    else:
+        warning = (
+            'ВНИМАНИЕ: старый файл использует AES-CBC и не имеет файла '
+            'data.integrity. AES-CBC не проверяет подлинность данных: '
+            'файл мог быть изменён, и успешная расшифровка не доказывает, '
+            'что содержимое исходное.\n'
+            'Продолжайте только если доверяете происхождению файла и '
+            'понимаете риск миграции изменённых данных. '
+        )
     print(
-        'Предупреждение: файл старого формата использует AES-CBC. '
-        'Файл data.integrity не подтверждает подлинность исходного '
-        'хранилища и мог быть создан после изменения файла.\n'
-        'Продолжайте только если доверяете источнику этих файлов. '
-        'Открыть и преобразовать хранилище? (y/n): ',
+        warning + 'Открыть и преобразовать хранилище? (y/n): ',
         end='',
     )
     return getch().lower() == b'y'
@@ -50,13 +61,19 @@ def _load_vault(crypto):
         with open('data.integrity', 'rb') as integrity_file:
             legacy_integrity = integrity_file.read()
 
-    if (not encrypted_data.startswith(AESCipher.FORMAT_MARKER)
-            and legacy_integrity is not None
-            and not _confirm_legacy_migration()):
-        print('\nХранилище не изменено.')
-        raise SystemExit()
-
-    decoded = loads(crypto.decrypt(encrypted_data, legacy_integrity))
+    is_legacy = not encrypted_data.startswith(AESCipher.FORMAT_MARKER)
+    allow_unauthenticated_legacy = False
+    if is_legacy:
+        has_integrity_sidecar = legacy_integrity is not None
+        if not _confirm_legacy_migration(has_integrity_sidecar):
+            print('\nХранилище не изменено.')
+            raise SystemExit()
+        allow_unauthenticated_legacy = not has_integrity_sidecar
+    decoded = loads(crypto.decrypt(
+        encrypted_data,
+        legacy_integrity,
+        allow_unauthenticated_legacy=allow_unauthenticated_legacy,
+    ))
     if isinstance(decoded, list):
         data = decoded
     elif isinstance(decoded, dict) and isinstance(decoded.get('data'), list):

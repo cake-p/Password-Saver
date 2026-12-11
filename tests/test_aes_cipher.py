@@ -42,6 +42,20 @@ class AESCipherTests(unittest.TestCase):
         self.assertFalse(cipher.legacy_data)
         self.assertFalse(cipher.legacy_authenticated)
 
+    def test_legacy_cbc_without_sidecar_requires_explicit_opt_in(self):
+        key = b'legacy password'
+        iv = get_random_bytes(AES.block_size)
+        legacy_cipher = AES.new(sha256(key).digest(), AES.MODE_CBC, iv)
+        encrypted = iv + legacy_cipher.encrypt(pad(b'legacy secret', AES.block_size))
+        cipher = AESCipher(key)
+
+        self.assertEqual(
+            cipher.decrypt(encrypted, allow_unauthenticated_legacy=True),
+            'legacy secret',
+        )
+        self.assertTrue(cipher.legacy_data)
+        self.assertFalse(cipher.legacy_authenticated)
+
     def test_authenticated_legacy_cbc_can_be_migrated(self):
         key = b'legacy password'
         iv = get_random_bytes(AES.block_size)

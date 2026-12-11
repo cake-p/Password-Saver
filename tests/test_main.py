@@ -1,12 +1,49 @@
 import io
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src import main
 
 
 class MainFileReadErrorTests(unittest.TestCase):
+    @patch('src.main._confirm_legacy_migration', return_value=True)
+    @patch('src.main.exists', return_value=False)
+    @patch('builtins.open')
+    def test_sidecarless_legacy_vault_requires_confirmation_and_opt_in(
+            self, open_file, _exists, confirm):
+        open_file.return_value.__enter__.return_value.read.return_value = (
+            b'legacy encrypted bytes'
+        )
+        crypto = Mock()
+        crypto.decrypt.return_value = '[]'
+        crypto.legacy_data = True
+        entries, migrate = main._load_vault(crypto)
+
+        self.assertEqual(entries, [])
+        self.assertTrue(migrate)
+        confirm.assert_called_once_with(False)
+        crypto.decrypt.assert_called_once_with(
+            b'legacy encrypted bytes', None,
+            allow_unauthenticated_legacy=True,
+        )
+
+    @patch('src.main._confirm_legacy_migration', return_value=False)
+    @patch('src.main.exists', return_value=False)
+    @patch('builtins.open')
+    def test_sidecarless_legacy_vault_is_not_decrypted_without_confirmation(
+            self, open_file, _exists, confirm):
+        open_file.return_value.__enter__.return_value.read.return_value = (
+            b'legacy encrypted bytes'
+        )
+        crypto = Mock()
+
+        with self.assertRaises(SystemExit):
+            main._load_vault(crypto)
+
+        confirm.assert_called_once_with(False)
+        crypto.decrypt.assert_not_called()
+
     @patch('src.main.system')
     @patch('src.main.exists', side_effect=[True, True])
     @patch('src.main.lib.read_key', side_effect=OSError('access denied'))

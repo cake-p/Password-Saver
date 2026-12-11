@@ -54,7 +54,8 @@ class AESCipher:
         tag = hmac_new(integrity_key, b'PasswordSaver legacy CBC' + data,
                        'sha256').digest()
         return self.LEGACY_INTEGRITY_MARKER + salt + tag
-    def decrypt(self, data, legacy_integrity=None):
+    def decrypt(self, data, legacy_integrity=None,
+                allow_unauthenticated_legacy=False):
         self.legacy_authenticated = False
         self.legacy_data = False
         if data.startswith(self.FORMAT_MARKER):
@@ -76,24 +77,26 @@ class AESCipher:
             return plaintext.decode('utf-8')
 
         if legacy_integrity is None:
-            raise LegacyIntegrityError(
-                'Legacy CBC data requires an integrity sidecar'
-            )
-        expected_size = (len(self.LEGACY_INTEGRITY_MARKER) +
-                         self.SALT_SIZE + self.INTEGRITY_SIZE)
-        if (len(legacy_integrity) != expected_size or
-                not legacy_integrity.startswith(self.LEGACY_INTEGRITY_MARKER)):
-            raise LegacyIntegrityError('Invalid legacy integrity data')
-        start = len(self.LEGACY_INTEGRITY_MARKER)
-        salt = legacy_integrity[start:start + self.SALT_SIZE]
-        tag = legacy_integrity[start + self.SALT_SIZE:]
-        integrity_key = self._derive_key(salt)
-        expected_tag = hmac_new(
-            integrity_key, b'PasswordSaver legacy CBC' + data, 'sha256'
-        ).digest()
-        if not compare_digest(tag, expected_tag):
-            raise LegacyIntegrityError('Legacy integrity check failed')
-        self.legacy_authenticated = True
+            if not allow_unauthenticated_legacy:
+                raise LegacyIntegrityError(
+                    'Legacy CBC data requires explicit unauthenticated access'
+                )
+        else:
+            expected_size = (len(self.LEGACY_INTEGRITY_MARKER) +
+                             self.SALT_SIZE + self.INTEGRITY_SIZE)
+            if (len(legacy_integrity) != expected_size or
+                    not legacy_integrity.startswith(self.LEGACY_INTEGRITY_MARKER)):
+                raise LegacyIntegrityError('Invalid legacy integrity data')
+            start = len(self.LEGACY_INTEGRITY_MARKER)
+            salt = legacy_integrity[start:start + self.SALT_SIZE]
+            tag = legacy_integrity[start + self.SALT_SIZE:]
+            integrity_key = self._derive_key(salt)
+            expected_tag = hmac_new(
+                integrity_key, b'PasswordSaver legacy CBC' + data, 'sha256'
+            ).digest()
+            if not compare_digest(tag, expected_tag):
+                raise LegacyIntegrityError('Legacy integrity check failed')
+            self.legacy_authenticated = True
         iv = data[:AES.block_size]
         cipher = AES.new(sha256(self.key).digest(), AES.MODE_CBC, iv)
         plaintext = unpad(cipher.decrypt(data[AES.block_size:]), AES.block_size)
