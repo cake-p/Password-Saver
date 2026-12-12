@@ -3,8 +3,63 @@ import sys
 from os import remove, system
 from os.path import exists
 from src.AESCipher import AESCipher, LegacyIntegrityError
+from src.instance_lock import acquire_instance_lock
 from msvcrt import getch
 from src import lib
+
+
+# Creating a vault overwrites or deletes keys, and its first change replaces
+# data.last.backup, so any of these without data means there is data to recover.
+RECOVERY_FILES = ('data.key', 'data.key.old', 'data.last.backup')
+
+
+def _exit_after_key(message):
+    # The console window closes with the app, so wait until the message is read.
+    print(message + '\n\nНажмите любую клавишу...')
+    getch()
+    sys.exit()
+
+
+def _lock_vault_directory():
+    try:
+        lock = acquire_instance_lock()
+    except OSError:
+        _exit_after_key('Ошибка: не удалось создать файл data.lock. '
+                        'Проверьте права доступа к папке.')
+    # The descriptor is never closed on purpose: the lock must last until exit.
+    if lock is None:
+        _exit_after_key('Программа уже запущена с этим хранилищем. '
+                        'Закройте другое окно и запустите снова.')
+
+
+def _refuse_to_replace_recoverable_vault():
+    found = [name for name in RECOVERY_FILES if exists(name)]
+    if found:
+        _exit_after_key(
+            'Файл data не найден, но найдены: ' + ', '.join(found) + '.\n'
+            'Новое хранилище не создано, чтобы не потерять эти файлы.\n'
+            'Для восстановления скопируйте нужную резервную копию в файл data.\n'
+            'Чтобы начать заново, переместите найденные файлы в другую папку.'
+        )
+
+
+def _existing_vault_cipher():
+    try:
+        lib.resume_secret_change()
+        if exists('data.key'):
+            return AESCipher(lib.read_key())
+    except OSError:
+        print('Ошибка: Не удалось прочитать файл data.key. '
+              'Проверьте права доступа.')
+        sys.exit()
+    except ValueError:
+        _exit_after_key('Ошибка: файл data.key пуст. Восстановите его из копии.')
+
+    print('Введите пароль: ', end='')
+    password = lib.getpass()
+    if not password:
+        _exit_after_key('Ошибка: пароль не может быть пустым.')
+    return AESCipher(password.encode('utf8'))
 
 
 def _confirm_legacy_migration(has_integrity_sidecar=True):
@@ -88,18 +143,11 @@ def main():
     system('title ' + title)
     system('cls')
     print(title + '\n\nЗагрузка данных...')
+    _lock_vault_directory()
     if exists('data'):
-        if exists('data.key'):
-            try:
-                crypto = AESCipher(lib.read_key())
-            except OSError:
-                print('Ошибка: Не удалось прочитать файл data.key. '
-                      'Проверьте права доступа.')
-                sys.exit()
-        else:
-            print('Введите пароль: ', end='')
-            crypto = AESCipher(lib.getpass().encode('utf8'))
+        crypto = _existing_vault_cipher()
     else:
+        _refuse_to_replace_recoverable_vault()
         crypto = lib.create_data()
         if not crypto:
             sys.exit()
@@ -118,6 +166,7 @@ def main():
               'Проверьте права доступа.')
         sys.exit()
 
+    lib.discard_unused_keys()
     if migrate:
         lib.data_save(crypto, data)
         if exists('data.integrity'):
@@ -140,6 +189,4 @@ def main():
         elif get == b'5':
             crypto = lib.passwd_settings(crypto, data)
         elif get == b'0':
-            if not lib.backup_previous_vault():
-                print('Предупреждение: не удалось обновить data.last.backup.')
             sys.exit()

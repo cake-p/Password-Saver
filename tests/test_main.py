@@ -1,4 +1,6 @@
 import io
+import os
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
@@ -7,6 +9,12 @@ from src import main
 
 
 class MainFileReadErrorTests(unittest.TestCase):
+    def setUp(self):
+        # main() must not create a real data.lock in the repository during tests.
+        patcher = patch('src.main.acquire_instance_lock', return_value=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @patch('src.main._confirm_legacy_migration', return_value=True)
     @patch('src.main.exists', return_value=False)
     @patch('builtins.open')
@@ -90,6 +98,89 @@ class MainFileReadErrorTests(unittest.TestCase):
                 main.main()
 
         self.assertIn('повреждённые данные хранилища', output.getvalue())
+
+
+@patch('src.main.system')
+@patch('src.main.getch')
+@patch('src.main.lib.create_data', return_value=False)
+@patch('src.main.acquire_instance_lock', return_value=0)
+class StartupSafetyTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+
+    def _run_until_exit(self):
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit):
+            main.main()
+        return output.getvalue()
+
+    def test_missing_vault_with_recovery_file_is_not_replaced(
+            self, _lock, create_data, getch, _system):
+        for name in ('data.key', 'data.key.old', 'data.last.backup'):
+            with self.subTest(name=name):
+                with open(name, 'wb') as recovery_file:
+                    recovery_file.write(b'keep me')
+
+                output = self._run_until_exit()
+
+                create_data.assert_not_called()
+                getch.assert_called()
+                self.assertIn(name, output)
+                with open(name, 'rb') as recovery_file:
+                    self.assertEqual(recovery_file.read(), b'keep me')
+                os.remove(name)
+
+    def test_empty_login_password_is_reported(
+            self, _lock, _create_data, getch, _system):
+        with open('data', 'wb') as data_file:
+            data_file.write(b'PSV2 vault')
+
+        with patch('src.main.lib.getpass', return_value=''):
+            output = self._run_until_exit()
+
+        self.assertIn('не может быть пустым', output)
+        getch.assert_called_once_with()
+
+    def test_empty_key_file_is_reported(
+            self, _lock, _create_data, getch, _system):
+        open('data', 'wb').close()
+        open('data.key', 'wb').close()
+
+        with patch('src.lib.secure_key_file'):
+            output = self._run_until_exit()
+
+        self.assertIn('data.key пуст', output)
+        getch.assert_called_once_with()
+
+    def test_empty_directory_still_creates_a_vault(
+            self, _lock, create_data, _getch, _system):
+        self._run_until_exit()
+
+        create_data.assert_called_once_with()
+
+    def test_second_instance_exits_before_touching_the_vault(
+            self, lock, create_data, getch, _system):
+        lock.return_value = None
+
+        output = self._run_until_exit()
+
+        self.assertIn('уже запущена', output)
+        create_data.assert_not_called()
+        getch.assert_called_once_with()
+
+    def test_unwritable_lock_file_is_reported(
+            self, lock, create_data, getch, _system):
+        lock.side_effect = OSError('access denied')
+
+        output = self._run_until_exit()
+
+        self.assertIn('data.lock', output)
+        create_data.assert_not_called()
+        getch.assert_called_once_with()
+
 
 if __name__ == '__main__':
     unittest.main()

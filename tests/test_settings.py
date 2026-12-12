@@ -10,7 +10,9 @@ class PasswordSettingsTests(unittest.TestCase):
     @patch('src.lib.system')
     @patch('src.lib.getch', side_effect=[b'1', b'x'])
     @patch('src.lib.create_data')
-    def test_password_change_returns_new_cipher(self, create_data, _getch, _system):
+    @patch('src.lib.reencrypt_backups', return_value=(0, 0))
+    def test_password_change_returns_new_cipher(
+            self, reencrypt, create_data, _getch, _system):
         current_crypto = object()
         new_crypto = object()
         create_data.return_value = new_crypto
@@ -19,6 +21,7 @@ class PasswordSettingsTests(unittest.TestCase):
 
         self.assertIs(result, new_crypto)
         create_data.assert_called_once_with([])
+        reencrypt.assert_called_once_with(current_crypto, new_crypto)
 
     @patch('src.lib.system')
     @patch('src.lib.getch', return_value=b'0')
@@ -110,6 +113,76 @@ class PasswordSettingsTests(unittest.TestCase):
                     self.assertEqual(key_file.read(), b'old key')
             finally:
                 os.chdir(current_directory)
+
+
+@patch('src.lib.secure_key_file')
+@patch('src.lib.system')
+class NewSecretPromptTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        lib.data_save(lib.AESCipher(b'old password'), [])
+        with open('data', 'rb') as data_file:
+            self.old_vault = data_file.read()
+
+    def _assert_vault_unchanged(self):
+        with open('data', 'rb') as data_file:
+            self.assertEqual(data_file.read(), self.old_vault)
+        self.assertFalse(os.path.exists('data.key'))
+
+    @patch('builtins.input', return_value='')
+    @patch('src.lib.getpass', return_value='')
+    def test_removing_the_password_needs_confirmation(
+            self, _getpass, _input, _system, _secure):
+        self.assertFalse(lib.create_data([]))
+
+        self._assert_vault_unchanged()
+
+    @patch('builtins.input', return_value='да')
+    @patch('src.lib.getpass', return_value='')
+    def test_confirmed_removal_creates_a_key(
+            self, _getpass, _input, _system, _secure):
+        self.assertTrue(lib.create_data([]))
+
+        self.assertTrue(os.path.exists('data.key'))
+
+    @patch('src.lib.getpass', return_value=None)
+    def test_cancel_changes_nothing(self, _getpass, _system, _secure):
+        self.assertFalse(lib.create_data([]))
+
+        self._assert_vault_unchanged()
+
+    @patch('src.lib.getpass', side_effect=['1234567', '12345678', '12345678'])
+    def test_short_password_is_asked_again(self, getpass, _system, _secure):
+        crypto = lib.create_data([])
+
+        self.assertEqual(crypto.key, b'12345678')
+        self.assertEqual(getpass.call_count, 3)
+
+    @patch('src.lib.getch', side_effect=[b'1', b'x'])
+    @patch('src.lib.getpass', return_value='new password')
+    def test_password_change_keeps_backups_readable(
+            self, _getpass, _getch, _system, _secure):
+        old = lib.AESCipher(b'old password')
+        lib.data_save(old, [], 'data.1.backup')
+
+        new = lib.passwd_settings(old, [])
+
+        for name in ('data.1.backup', 'data.last.backup'):
+            with open(name, 'rb') as backup_file:
+                self.assertTrue(new.decrypt(backup_file.read()))
+
+    @patch('builtins.input', return_value='name')
+    @patch('src.lib.getpass', return_value=None)
+    def test_cancelled_entry_is_not_added(
+            self, _getpass, _input, _system, _secure):
+        data = []
+
+        self.assertFalse(lib.passwd_add(None, data))
+
+        self.assertEqual(data, [])
 
 
 if __name__ == '__main__':

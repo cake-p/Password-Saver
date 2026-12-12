@@ -8,9 +8,15 @@ from json import dumps
 from datetime import datetime
 from secrets import choice
 from src.AESCipher import AESCipher
+from src.atomic_write import write_atomically
+from src.backups import keep_previous_vault, reencrypt_backups
 from Crypto.Random import get_random_bytes
 
 
+MIN_PASSWORD_LENGTH = 8
+# Keys that exist only while the vault secret is being changed.
+PENDING_KEY_PATH = 'data.key.new'
+RETIRED_KEY_PATH = 'data.key.old'
 SYMBOL_PASSWORD_CHARACTERS = (
     '1234567890'
     'qwertyuiopasdfghjklzxcvbnm'
@@ -153,37 +159,70 @@ def _restore_file(contents, path):
             remove(path)
         return
 
-    temp_name = None
-    try:
-        with NamedTemporaryFile(
-                'wb', dir=dirname(abspath(path)),
-                prefix='.' + basename(path) + '.',
-                suffix='.tmp', delete=False) as temp_file:
-            temp_name = temp_file.name
-            temp_file.write(contents)
-            temp_file.flush()
-            fsync(temp_file.fileno())
-        replace(temp_name, path)
-        temp_name = None
-    finally:
-        if temp_name is not None and exists(temp_name):
-            try:
-                remove(temp_name)
-            except OSError:
-                pass
+    write_atomically(contents, path)
 
 
-def backup_previous_vault(path='data', backup_path='data.last.backup'):
-    if not exists(path):
-        return False
+def commit_secret(crypto, data, new_key):
+    """Save the vault under a new secret without stranding it if interrupted.
+
+    `new_key` is None when switching to a password. Until the change completes,
+    each key that may open the vault stays on disk, so the next start can finish
+    or undo it with resume_secret_change().
+    """
+    old_data = None
+    if exists('data'):
+        with open('data', 'rb') as data_file:
+            old_data = data_file.read()
+
+    if new_key is not None:
+        write_key(new_key, PENDING_KEY_PATH)
+    elif exists('data.key'):
+        replace('data.key', RETIRED_KEY_PATH)
 
     try:
-        with open(path, 'rb') as vault_file:
-            contents = vault_file.read()
-        _restore_file(contents, backup_path)
-        return True
+        data_save(crypto, data)
+        if new_key is not None:
+            replace(PENDING_KEY_PATH, 'data.key')
+        elif exists(RETIRED_KEY_PATH):
+            remove(RETIRED_KEY_PATH)
     except OSError:
+        # Restore the vault first: if that fails, the keys must stay where they are.
+        _restore_file(old_data, 'data')
+        if new_key is None and exists(RETIRED_KEY_PATH):
+            replace(RETIRED_KEY_PATH, 'data.key')
+        elif exists(PENDING_KEY_PATH):
+            remove(PENDING_KEY_PATH)
+        raise
+
+
+def _key_opens_vault(key_path):
+    with open('data', 'rb') as data_file:
+        contents = data_file.read()
+    if not contents.startswith(AESCipher.FORMAT_MARKER):
         return False
+    try:
+        AESCipher(read_key(key_path)).decrypt(contents)
+    except ValueError:
+        return False
+    return True
+
+
+def resume_secret_change():
+    """Adopt a key left by an interrupted change if it is the one that opens `data`."""
+    candidates = [PENDING_KEY_PATH]
+    if not exists('data.key'):
+        candidates.append(RETIRED_KEY_PATH)
+    for path in candidates:
+        if exists(path) and _key_opens_vault(path):
+            replace(path, 'data.key')
+            return
+
+
+def discard_unused_keys():
+    """Delete leftover keys. Call only after the vault has been opened."""
+    for path in (PENDING_KEY_PATH, RETIRED_KEY_PATH):
+        if exists(path):
+            remove(path)
 
 
 def passwd_change_login(crypto, data, data_id):
@@ -200,6 +239,8 @@ def passwd_change_login(crypto, data, data_id):
 
 
 def data_save(crypto, data, name='data'):
+    if name == 'data':
+        keep_previous_vault()
     encrypted_data = crypto.encrypt(dumps({
         'version': 2,
         'data': data,
@@ -254,16 +295,21 @@ def passwd_change_passwd(crypto, data, data_id):
     system('cls')
     print('Старый пароль: ' + '*' * len(data[data_id]['passwd']) + '\nВведите новый пароль: ', end='')
     stdout.flush()
-    passwd = getpass()
-    
+    passwd = getpass(new_password=True)
+    if passwd is None:
+        return False
+
     system('cls')
     print('Введите его ещё раз: ', end='')
     stdout.flush()
-    if passwd != getpass():
+    confirmation = getpass(new_password=True)
+    if confirmation is None:
+        return False
+    if passwd != confirmation:
         print('Неверный пароль!\n\nНажмите любую клавишу...')
         getch()
         return False
-        
+
     data[data_id]['passwd'] = passwd
     data_save(crypto, data)
     system('cls')
@@ -282,48 +328,51 @@ def passwd_change_name(crypto, data, data_id):
     getch()
 
 
+def _confirm_password_removal():
+    print('Защита паролем будет убрана: открыть хранилище сможет любой, '
+          'у кого есть эта папка.\nДля подтверждения введите "да": ', end='')
+    return input().strip().lower() == 'да'
+
+
 def create_data(data=None):
     if data is None:
         data = []
+    removes_password = exists('data') and not exists('data.key')
     auto = False
     system('cls')
     while True:
-        print('Вы можете придумать и ввести пароль или\nоставить поле пустым и доступ к паролям будет без пароля: ',
-              end='')
-        passwd = getpass()
+        print('Вы можете придумать и ввести пароль или\nоставить поле пустым и '
+              'доступ к паролям будет без пароля (Esc — отмена): ', end='')
+        passwd = getpass(new_password=True)
         system('cls')
+        if passwd is None:
+            return False
         if passwd == '':
+            if removes_password and not _confirm_password_removal():
+                return False
             auto = True
             passwd = get_random_bytes(512)
             break
-        elif len(passwd) > 2:
+        elif len(passwd) >= MIN_PASSWORD_LENGTH:
             break
         else:
             system('cls')
-            print('Длина пароля должна быть не меньше 3 символов!\n')
+            print('Длина пароля должна быть не меньше {} символов!\n'
+                  .format(MIN_PASSWORD_LENGTH))
     if auto:
         crypto = AESCipher(passwd)
     else:
         print('Введите его ещё раз: ', end='')
         stdout.flush()
-        if passwd != getpass():
+        confirmation = getpass(new_password=True)
+        if confirmation is None:
+            return False
+        if passwd != confirmation:
             print('Неверный пароль!\n\nНажмите любую клавишу...')
             getch()
             return False
         crypto = AESCipher(passwd.encode('utf8'))
-    old_data = None
-    if exists('data'):
-        with open('data', 'rb') as data_file:
-            old_data = data_file.read()
-    data_save(crypto, data)
-    try:
-        if auto:
-            write_key(passwd)
-        elif exists('data.key'):
-            remove('data.key')
-    except OSError as error:
-        _restore_file(old_data, 'data')
-        raise error
+    commit_secret(crypto, data, passwd if auto else None)
     return crypto
 
 
@@ -335,9 +384,18 @@ def passwd_settings(crypto, data):
         if get == b'1':
             new_crypto = create_data(data)
             if new_crypto:
+                print('Обновление резервных копий, не закрывайте окно...')
+                updated, skipped = reencrypt_backups(crypto, new_crypto)
                 crypto = new_crypto
                 system('cls')
-                print('Настройки изменены\n\nНажмите любую клавишу...')
+                print('Настройки изменены')
+                if updated:
+                    print('Резервные копии переведены на новые настройки: {}'
+                          .format(updated))
+                if skipped:
+                    print('Не изменены (другой пароль или ключ, старый формат '
+                          'или повреждены): {}'.format(skipped))
+                print('\nНажмите любую клавишу...')
                 getch()
             break
         elif get == b'0':
@@ -420,9 +478,14 @@ def passwd_add(crypto, data):
     if passwd['login'] == '':
         passwd['login'] = False
     print('Введите пароль: ', end='')
-    passwd['passwd'] = getpass()
+    passwd['passwd'] = getpass(new_password=True)
+    if passwd['passwd'] is None:
+        return False
     print('Введите пароль ещё раз: ', end='')
-    if passwd['passwd'] != getpass():
+    confirmation = getpass(new_password=True)
+    if confirmation is None:
+        return False
+    if passwd['passwd'] != confirmation:
         print('Неверный пароль!')
         getch()
         return False
@@ -509,11 +572,17 @@ def passwd_list(crypto, data, j=0):
         system('cls')
 
 
-def getpass(asterisk=True):
+def getpass(asterisk=True, new_password=False):
+    """Read masked input.
+
+    With `new_password`, return None if the user presses Esc or types something
+    that cannot be read reliably, so that it is never saved by mistake.
+    """
     stdout.flush()
     text = ''
     skip = False
     high_surrogate = None
+    ambiguous = False
     while True:
         get = getwch()
         if skip:
@@ -521,6 +590,8 @@ def getpass(asterisk=True):
             continue
 
         if get == '\xe0' or get == '\x00':
+            # getwch returns \xe0 both for an arrow key and for a typed "à".
+            ambiguous = ambiguous or get == '\xe0'
             skip = True
             continue
 
@@ -539,6 +610,12 @@ def getpass(asterisk=True):
 
         if get == '\r':
             print()
+            if new_password and ambiguous:
+                print('Символ "à" и клавиши-стрелки в новом пароле не '
+                      'поддерживаются.\nПароль не сохранён.\n\n'
+                      'Нажмите любую клавишу...')
+                getch()
+                return None
             return text
         elif get == '\x08':
             if len(text) > 0:
@@ -546,6 +623,9 @@ def getpass(asterisk=True):
                 stdout.write('\b \b')
                 stdout.flush()
         elif get == '\x1b':
+            if new_password:
+                print()
+                return None
             continue
         else:
             text += get
